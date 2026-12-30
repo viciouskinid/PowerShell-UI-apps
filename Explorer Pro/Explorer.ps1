@@ -221,6 +221,11 @@ public class ThumbLoader {
     } catch (Exception) { return null; }
     finally { if (hbm != IntPtr.Zero) DeleteObject(hbm); }
   }
+  static readonly string[] ImgExt = { ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp" };
+  static string FirstImage(string dir) {
+    try { int n = 0; foreach (string f in Directory.EnumerateFiles(dir)) { if (++n > 300) break; if (Array.IndexOf(ImgExt, Path.GetExtension(f).ToLowerInvariant()) >= 0) return f; } } catch (Exception) { }
+    return null;
+  }
   public event Action<string, Bitmap> Ready;
   Control host; Thread t; Queue<string[]> q = new Queue<string[]>(); object lk = new object();
   AutoResetEvent ev = new AutoResetEvent(false); volatile bool stop; int gen;
@@ -232,7 +237,9 @@ public class ThumbLoader {
     while (!stop) {
       string[] r = null; lock (lk) { if (q.Count > 0) r = q.Dequeue(); }
       if (r == null) { ev.WaitOne(); continue; }
-      Bitmap b = Get(r[1], int.Parse(r[2])); if (b == null) continue;
+      string target = r[1];
+      if (r[0].StartsWith("folder:")) { target = FirstImage(r[1]); if (target == null) continue; }
+      Bitmap b = Get(target, int.Parse(r[2])); if (b == null) continue;
       int g = int.Parse(r[3]); string key = r[0]; Bitmap bb = b;
       try { host.BeginInvoke(new Action(delegate { if (g != gen || Ready == null) { bb.Dispose(); return; } Ready(key, bb); })); }
       catch (Exception) { bb.Dispose(); }
@@ -537,7 +544,7 @@ function Get-ArtBitmap([string]$name, [int]$px) {
 function Init-ArtMap {
     if ($script:art.Count -eq 0) { return }
     $o = $script:iconOverride
-    $o['::dir'] = 'folder'; $o['::code'] = 'code'; $o['::home'] = 'favorites'; $o['::gallery'] = 'pictures'; $o['::recycle'] = 'trash'
+    $o['::dir'] = 'folder'; $o['::network'] = 'network'; $o['::code'] = 'code'; $o['::home'] = 'favorites'; $o['::gallery'] = 'pictures'; $o['::recycle'] = 'trash'
     foreach ($z in '.zip', '.7z', '.rar', '.gz', '.tgz', '.tar', '.cab', '.bz2', '.xz') { $o["ext$z"] = 'archive' }
     $kfm = @{ 'FDD39AD0-238F-46AF-ADB4-6C85480369C7' = 'documents'; '374DE290-123F-4565-9164-39C4925E467B' = 'downloads'; '33E28130-4E1E-4676-835A-98395C3BC3BB' = 'pictures'
               '4BD8D571-6D19-48D3-BE97-422220080E43' = 'audio'; '18989B1D-99B5-455B-841C-AB7C74E4DDFC' = 'videos'; 'B4BFCC3A-DB2C-424C-B029-7FE99A87C641' = 'folder' }
@@ -604,16 +611,28 @@ $script:icoStream = New-Object System.IO.MemoryStream(, (New-IconBytes))
 $script:appIcon = New-Object System.Drawing.Icon($script:icoStream)
 
 # ---------- theme ----------
-$dark = switch ($Theme) {
-    'Dark'  { $true }
-    'Light' { $false }
-    default { try { (Get-ItemPropertyValue -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name AppsUseLightTheme -ErrorAction Stop) -eq 0 } catch { $false } }
+function Get-ThemePref {
+    try { $o = Get-Content -Raw -LiteralPath (Join-Path $env:APPDATA 'PSExplorer\settings.json') -ErrorAction Stop | ConvertFrom-Json; if ($o.ThemePref) { return [string]$o.ThemePref } } catch {}
+    'Auto'
 }
-if ($dark) { $hex = @{ Strip='#181818'; Chrome='#202020'; Content='#191919'; Box='#2B2B2B'; Border='#3A3A3A'; Hover='#333333'; Press='#3D3D3D'; Fore='#FFFFFF'; Sub='#A0A0A0'; Menu='#2C2C2C'; Sep='#2E2E2E'; Accent='#60CDFF' } }
-else       { $hex = @{ Strip='#EBEBEB'; Chrome='#F9F9F9'; Content='#FFFFFF'; Box='#FFFFFF'; Border='#D6D6D6'; Hover='#E6E6E6'; Press='#DADADA'; Fore='#1A1A1A'; Sub='#6B6B6B'; Menu='#FCFCFC'; Sep='#E3E3E3'; Accent='#0067C0' } }
-if ($dark) { [UI]::AppMode($true) }
-$K = @{}; foreach ($cname in @($hex.Keys)) { $K[$cname] = [System.Drawing.ColorTranslator]::FromHtml($hex[$cname]) }
-$crChrome = [int]$K.Strip.R + ([int]$K.Strip.G -shl 8) + ([int]$K.Strip.B -shl 16)
+function Set-ThemeVars([string]$mode) {
+    $d = switch ($mode) {
+        'Dark'  { $true }
+        'Light' { $false }
+        default { try { (Get-ItemPropertyValue -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name AppsUseLightTheme -ErrorAction Stop) -eq 0 } catch { $false } }
+    }
+    $script:dark = $d
+    if ($d) { $hx = @{ Strip='#181818'; Chrome='#202020'; Content='#191919'; Box='#2B2B2B'; Border='#3A3A3A'; Hover='#333333'; Press='#3D3D3D'; Fore='#FFFFFF'; Sub='#A0A0A0'; Menu='#2C2C2C'; Sep='#2E2E2E'; Accent='#60CDFF' } }
+    else    { $hx = @{ Strip='#EBEBEB'; Chrome='#F9F9F9'; Content='#FFFFFF'; Box='#FFFFFF'; Border='#D6D6D6'; Hover='#E6E6E6'; Press='#DADADA'; Fore='#1A1A1A'; Sub='#6B6B6B'; Menu='#FCFCFC'; Sep='#E3E3E3'; Accent='#0067C0' } }
+    [UI]::AppMode($d)
+    $k2 = @{}; foreach ($cn in @($hx.Keys)) { $k2[$cn] = [System.Drawing.ColorTranslator]::FromHtml($hx[$cn]) }
+    $script:K = $k2
+    $script:crChrome = [int]$k2.Strip.R + ([int]$k2.Strip.G -shl 8) + ([int]$k2.Strip.B -shl 16)
+    if ($script:tbl) { $script:tbl.Bg = $k2.Menu; $script:tbl.Hover = $k2.Hover; $script:tbl.Sep = $k2.Sep; $script:tbl.Border = $k2.Border; $script:rend.Fore = $k2.Fore }
+}
+$script:themeSaved = Get-ThemePref
+$script:themeMode = if ($Theme -ne 'Auto') { $Theme } else { $script:themeSaved }
+Set-ThemeVars $script:themeMode
 
 $fonts = (New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }
 $uiName = if ($fonts -contains 'Segoe UI Variable Text') { 'Segoe UI Variable Text' } else { 'Segoe UI' }
@@ -623,7 +642,32 @@ $iconFam = if ($fonts -contains 'Segoe Fluent Icons') { 'Segoe Fluent Icons' } e
 function N([string]$t, $a = $null) {
     if ($null -ne $a) { New-Object "System.Windows.Forms.$t" -ArgumentList $a } else { New-Object "System.Windows.Forms.$t" }
 }
-function Show-Err([string]$m, [string]$title = 'File Explorer') { [void][System.Windows.Forms.MessageBox]::Show($m, $title, 'OK', 'Warning') }
+$script:logPath = Join-Path $env:APPDATA 'PSExplorer\error.log'; $script:lastErr = $null; $script:errSeen = @{}
+function Write-Log([string]$m) {
+    try {
+        $d = Split-Path $script:logPath -Parent; if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+        if ((Test-Path -LiteralPath $script:logPath) -and (Get-Item -LiteralPath $script:logPath).Length -gt 524288) { Move-Item -LiteralPath $script:logPath -Destination "$($script:logPath).old" -Force }
+        Add-Content -LiteralPath $script:logPath -Value ("[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m) -Encoding UTF8
+    } catch {}
+}
+# copies PowerShell's silent (non-terminating) errors into the log
+function Flush-Errors {
+    if ($Error.Count -eq 0) { return }
+    $new = New-Object System.Collections.ArrayList
+    foreach ($er in $Error) { if ([object]::ReferenceEquals($er, $script:lastErr)) { break }; [void]$new.Add($er) }
+    if ($new.Count -eq 0) { return }
+    $script:lastErr = $Error[0]; $new.Reverse()
+    foreach ($er in $new) {
+        # missing / inaccessible files are routine in a file manager - not worth logging; everything else is logged once per distinct message
+        if ("$($er.CategoryInfo.Category)" -in 'ObjectNotFound', 'PermissionDenied') { continue }
+        $msg = $er.ToString()
+        if ($script:errSeen.ContainsKey($msg)) { $script:errSeen[$msg]++; continue }
+        $script:errSeen[$msg] = 1
+        Write-Log ("ERROR: " + $msg + " | at " + ($er.InvocationInfo.PositionMessage -replace '\s+', ' '))
+    }
+}
+function Show-Err([string]$m, [string]$title = 'File Explorer') {
+    Write-Log "DIALOG [$title]: $m" [void][System.Windows.Forms.MessageBox]::Show($m, $title, 'OK', 'Warning') }
 function Set-DB($c) { $c.GetType().GetProperty('DoubleBuffered', [Reflection.BindingFlags]'Instance,NonPublic').SetValue($c, $true) }
 function Format-Bytes([double]$b) {
     if ($b -lt 1KB) { return "$([int]$b) bytes" }
@@ -635,7 +679,7 @@ function Fmt-Gb([double]$b) { if ($b -ge 1TB) { '{0:N1} TB' -f ($b / 1TB) } else
 $FS = [Microsoft.VisualBasic.FileIO.FileSystem]
 $script:cur = ''; $script:hist = New-Object 'System.Collections.Generic.List[string]'; $script:hi = -1
 $script:sortCol = 0; $script:sortAsc = $true; $script:showHidden = $false; $script:showExt = $false
-$script:cutPaths = @(); $script:typeCache = @{}; $script:prevView = 'Details'; $script:groupBy = 'None'; $script:iconPx = 96; $script:iconSrc = @{}; $script:thumbItems = @{}; $script:xlActive = $false; $script:prevPath = ''; $script:undo = New-Object 'System.Collections.Generic.Stack[object]'; $script:gallery = $false; $script:prevPx = 0; $script:content = $false; $script:pinned = New-Object System.Collections.ArrayList
+$script:cutPaths = @(); $script:typeCache = @{}; $script:prevView = 'Details'; $script:groupBy = 'None'; $script:iconPx = 96; $script:iconSrc = @{}; $script:thumbItems = @{}; $script:xlActive = $false; $script:prevPath = ''; $script:undo = New-Object 'System.Collections.Generic.Stack[object]'; $script:redo = New-Object 'System.Collections.Generic.Stack[object]'; $script:pendingTheme = $null; $script:gallery = $false; $script:prevPx = 0; $script:content = $false; $script:pinned = New-Object System.Collections.ArrayList
 $script:settingsPath = Join-Path $env:APPDATA 'PSExplorer\settings.json'
 function Load-Settings { try { if (Test-Path -LiteralPath $script:settingsPath) { return (Get-Content -Raw -LiteralPath $script:settingsPath | ConvertFrom-Json) } } catch {}; return $null }
 $script:settings = Load-Settings
@@ -655,7 +699,7 @@ function Get-StateHash {
     $wb = if ($form.WindowState -eq 'Normal') { $form.Bounds } else { $form.RestoreBounds }
     [ordered]@{ Left = $wb.Left; Top = $wb.Top; Width = [int]($wb.Width / $script:dpiScale); Height = [int]($wb.Height / $script:dpiScale)
         Maximized = ($form.WindowState -eq 'Maximized'); View = $vm; SortCol = $script:sortCol; SortAsc = $script:sortAsc; GroupBy = $script:groupBy; IconPx = $script:iconPx; Content = $script:content; Pinned = @($script:pinned)
-        ShowHidden = $script:showHidden; ShowExt = $script:showExt; DetailsPane = $dpane.Visible; NavWidth = [int]($split.SplitterDistance / $script:dpiScale) }
+        ThemePref = $script:themeSaved; ShowHidden = $script:showHidden; ShowExt = $script:showExt; DetailsPane = $dpane.Visible; NavWidth = [int]($split.SplitterDistance / $script:dpiScale) }
 }
 function Save-Settings {
     try {
@@ -665,7 +709,7 @@ function Save-Settings {
     } catch {}
 }
 function Prepare-Rebuild($r) {
-    try { $script:thumbLoader.Stop(); $script:prevLoader.Stop(); $script:searcher.Cancel(); $script:searchTimer.Stop() } catch {}
+    try { $script:thumbLoader.Stop(); $script:prevLoader.Stop(); $script:searcher.Cancel(); $script:searchTimer.Stop(); $script:errTimer.Stop() } catch {}
     $st = Get-StateHash
     $script:restoreTabs = New-Object System.Collections.ArrayList
     foreach ($t in $script:tabs) {
@@ -773,12 +817,34 @@ function Ensure-Xl([string]$key) {
     if (-not $drawn) { $im = $large.Images[$key]; if ($im) { $g.DrawImage($im, 0, 0, $px, $px) } }
     $g.Dispose(); $xl.Images.Add($key, $bmp)
 }
+function Add-FolderPreview([string]$key, $bmp) {
+    $it = $script:thumbItems[$key]
+    if (-not ($it -and $it.ListView -and $script:xlActive)) { return }
+    $nk = 'thumb:' + $key.Substring(7)
+    if ($xl.Images.ContainsKey($nk)) { return }
+    $px = $xl.ImageSize.Width
+    $canvas = New-Object System.Drawing.Bitmap($px, $px); $g = [System.Drawing.Graphics]::FromImage($canvas)
+    $g.InterpolationMode = 'HighQualityBicubic'; $g.SmoothingMode = 'AntiAlias'
+    $base = $xl.Images[$it.Tag.Key]; if ($base) { $g.DrawImage($base, 0, 0, $px, $px) }
+    $box = $px * 0.52; $sc = [Math]::Min($box / $bmp.Width, $box / $bmp.Height)
+    $w = [Math]::Max(4, [int]($bmp.Width * $sc)); $h = [Math]::Max(4, [int]($bmp.Height * $sc)); $bw = [Math]::Max(2, [int]($px / 40))
+    $g.TranslateTransform([single]($px * 0.5), [single]($px * 0.58)); $g.RotateTransform(-5)
+    $sh = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(70, 0, 0, 0))
+    $g.FillRectangle($sh, [single](-$w / 2 + $bw), [single](-$h / 2 + $bw), [single]($w + 2 * $bw), [single]($h + 2 * $bw)); $sh.Dispose()
+    $g.FillRectangle([System.Drawing.Brushes]::White, [single](-$w / 2 - $bw), [single](-$h / 2 - $bw), [single]($w + 2 * $bw), [single]($h + 2 * $bw))
+    $g.DrawImage($bmp, [int](-$w / 2), [int](-$h / 2), $w, $h); $g.ResetTransform(); $g.Dispose()
+    $xl.Images.Add($nk, $canvas); $it.ImageKey = $nk
+}
 function Request-Thumbs {
     $script:thumbLoader.Clear(); $script:thumbItems = @{}
     foreach ($tk in @($xl.Images.Keys)) { if ($tk -like 'thumb:*') { $xl.Images.RemoveByKey($tk) } }
-    $px = $xl.ImageSize.Width; $n = 0
+    $px = $xl.ImageSize.Width; $n = 0; $nd = 0
     foreach ($it in $lv.Items) {
-        $t = $it.Tag; if ($t.Dir) { continue }
+        $t = $it.Tag
+        if ($t.Dir) {
+            if ($nd -lt 120 -and -not (Test-Virt)) { $nd++; $fk = "folder:$($t.Path)"; $script:thumbItems[$fk] = $it; $script:thumbLoader.Request($fk, $t.Path, [Math]::Max(64, [int]($px * 0.6))) }
+            continue
+        }
         $n++; if ($n -gt $(if ($script:cur -eq 'Gallery') { 1000 } else { 600 })) { break }
         $tk = "thumb:$($t.Path)"; $script:thumbItems[$tk] = $it; $script:thumbLoader.Request($tk, $t.Path, $px)
     }
@@ -857,6 +923,8 @@ if ($form.StartPosition -eq 'CenterScreen') {
     $form.Location = New-Object System.Drawing.Point(($wa0.X + [int](($wa0.Width - $form.Width) / 2)), ($wa0.Y + [int](($wa0.Height - $form.Height) / 2)))
 }
 $form.Icon = $script:appIcon
+try { $script:errTimer.Stop(); $script:errTimer.Dispose() } catch {}
+$script:errTimer = New-Object System.Windows.Forms.Timer; $script:errTimer.Interval = 3000; $script:errTimer.add_Tick({ Flush-Errors }); $script:errTimer.Start()
 $script:thumbLoader = New-Object ThumbLoader($form); $script:prevLoader = New-Object ThumbLoader($form); $script:searcher = New-Object Searcher($form)
 
 $split = N 'SplitContainer'; $split.Dock = 'Fill'; $split.FixedPanel = 'Panel1'; $split.BorderStyle = 'None'
@@ -951,6 +1019,8 @@ function New-ContextBtn($cp, $label, [scriptblock]$sb) {
 }
 $bWall = New-ContextBtn 0xE91B 'Set as background' { $wp = (Get-SelPaths)[0]; if (-not [Shell]::SetWallpaper($wp)) { Show-Err 'Windows could not set this picture as the desktop background.' } }
 $bExtract = New-ContextBtn 0xE8B7 'Extract all' { Invoke-Extract }
+$bEdit = New-ContextBtn 0xE70F 'Edit' { Start-Process notepad.exe -ArgumentList ('"' + (Get-SelPaths)[0] + '"') }
+$bPlay = New-ContextBtn 0xE768 'Play' { Open-Selected }
 Add-CmdSep
 $mSort = New-DD (New-Glyph 0xE8CB $K.Fore 16 20) 'Sort'
 $sortNames = @('Name', 'Date modified', 'Type', 'Size')
@@ -988,6 +1058,11 @@ $mMore = New-DD (New-Glyph 0xE712 $K.Fore 16 20) ''
 [void](Add-Menu $mMore 'Select all' '' { foreach ($i in $lv.Items) { $i.Selected = $true } } 0xE8B3)
 [void](Add-Menu $mMore 'Select none' '' { $lv.SelectedItems.Clear() } 0xE8E6)
 [void](Add-Menu $mMore 'Invert selection' '' { foreach ($i in $lv.Items) { $i.Selected = -not $i.Selected } } 0xE8EF)
+[void]$mMore.DropDownItems.Add((N 'ToolStripSeparator'))
+[void](Add-Menu $mMore 'Undo' '' { Invoke-Undo } 0xE7A7)
+[void](Add-Menu $mMore 'Redo' '' { Invoke-Redo } 0xE7A6)
+[void]$mMore.DropDownItems.Add((N 'ToolStripSeparator'))
+[void](Add-Menu $mMore 'Options' '' { Show-Options } 0xE713)
 $bDet = N 'ToolStripButton' 'Details'; $bDet.Image = New-LineIcon 'details'; $bDet.DisplayStyle = 'ImageAndText'; $bDet.Alignment = 'Right'
 $bDet.Padding = (Pd '8,5,8,5'); $bDet.Margin = (Pd '0,0,0,0'); $bDet.ToolTipText = 'Details pane'
 $bDet.add_Click({ $dpane.Visible = -not $dpane.Visible; Update-Details })
@@ -1477,6 +1552,8 @@ function Update-Buttons {
     $one = ($lv.SelectedItems.Count -eq 1) -and $ok; $sp1 = if ($one) { $lv.SelectedItems[0] } else { $null }
     $bWall.Visible = [bool]($one -and -not $sp1.Tag.Dir -and ($sp1.Tag.Path -match '\.(jpe?g|png|bmp|gif)$'))
     $bExtract.Visible = [bool]($one -and -not $sp1.Tag.Dir -and ($sp1.Tag.Path -like '*.zip'))
+    $bEdit.Visible = [bool]($one -and -not $sp1.Tag.Dir -and ($sp1.Tag.Path -match '\.(txt|md|json|xml|ps1|bat|cmd|ini|log|csv|cs|py|js|ts|css|html?|ya?ml|cfg|conf|sql|sh)$'))
+    $bPlay.Visible = [bool]($one -and -not $sp1.Tag.Dir -and ($sp1.Tag.Path -match '\.(mp3|wav|flac|m4a|aac|ogg|wma|mp4|mkv|avi|mov|wmv|webm|m4v)$'))
 }
 function Update-Status {
     $stCount.Text = "$($lv.Items.Count) items"
@@ -1580,8 +1657,8 @@ function Transfer-Files($files, [string]$destDir, [bool]$cut) {
             }
         } catch [OperationCanceledException] {} catch { Show-Err $_.Exception.Message }
     }
-    if ($moved.Count -gt 0) { $script:undo.Push([pscustomobject]@{ Kind = 'move'; Pairs = $moved }) }
-    if ($created.Count -gt 0) { $script:undo.Push([pscustomobject]@{ Kind = 'trash'; Paths = $created }) }
+    if ($moved.Count -gt 0) { Push-Undo ([pscustomobject]@{ Kind = 'move'; Pairs = $moved }) }
+    if ($created.Count -gt 0) { Push-Undo ([pscustomobject]@{ Kind = 'trash'; Paths = $created }) }
 }
 function Invoke-Paste {
     if ((Test-Virt) -or -not [System.Windows.Forms.Clipboard]::ContainsFileDropList()) { return }
@@ -1602,7 +1679,7 @@ function Remove-Selected {
             $done += $p
         } catch [OperationCanceledException] {} catch { Show-Err $_.Exception.Message }
     }
-    if ($done.Count -gt 0) { $script:undo.Push([pscustomobject]@{ Kind = 'restore'; Paths = $done }) }
+    if ($done.Count -gt 0) { Push-Undo ([pscustomobject]@{ Kind = 'restore'; Paths = $done }) }
     Update-View
 }
 function Restore-FromRecycle($paths) {
@@ -1614,29 +1691,47 @@ function Restore-FromRecycle($paths) {
         if ($cand) { $cand.InvokeVerb('undelete') }
     }
 }
-function Invoke-Undo {
-    if ($script:undo.Count -eq 0) { return }
-    $u = $script:undo.Pop()
+function Push-Undo($e) { $script:undo.Push($e); $script:redo.Clear() }
+# runs one undo/redo entry and returns the entry that reverses it (so redo is just "undo the undo")
+function Apply-Entry($u) {
     try {
         switch ($u.Kind) {
             'rename' {
-                $leaf = Split-Path $u.To -Leaf
+                $leaf = [IO.Path]::GetFileName($u.To); $now = [IO.Path]::Combine([IO.Path]::GetDirectoryName($u.From), $leaf)
                 if (Test-Path -LiteralPath $u.From -PathType Container) { $FS::RenameDirectory($u.From, $leaf) } else { $FS::RenameFile($u.From, $leaf) }
+                return [pscustomobject]@{ Kind = 'rename'; From = $now; To = $u.From }
             }
             'trash' {
                 foreach ($q in $u.Paths) {
                     if (Test-Path -LiteralPath $q -PathType Container) { $FS::DeleteDirectory($q, 'AllDialogs', 'SendToRecycleBin') }
                     elseif (Test-Path -LiteralPath $q) { $FS::DeleteFile($q, 'AllDialogs', 'SendToRecycleBin') }
                 }
+                return [pscustomobject]@{ Kind = 'restore'; Paths = $u.Paths }
             }
             'move' {
+                $inv = @()
                 foreach ($pr in $u.Pairs) {
                     if (Test-Path -LiteralPath $pr[0] -PathType Container) { $FS::MoveDirectory($pr[0], $pr[1], 'AllDialogs') } else { $FS::MoveFile($pr[0], $pr[1], 'AllDialogs') }
+                    $inv += , @($pr[1], $pr[0])
                 }
+                return [pscustomobject]@{ Kind = 'move'; Pairs = $inv }
             }
-            'restore' { Restore-FromRecycle $u.Paths; Start-Sleep -Milliseconds 300 }
+            'restore' {
+                Restore-FromRecycle $u.Paths; Start-Sleep -Milliseconds 300
+                return [pscustomobject]@{ Kind = 'trash'; Paths = $u.Paths }
+            }
         }
-    } catch [OperationCanceledException] {} catch { Show-Err $_.Exception.Message 'Undo' }
+    } catch [OperationCanceledException] { return $null } catch { Show-Err $_.Exception.Message 'Undo'; return $null }
+    return $null
+}
+function Invoke-Undo {
+    if ($script:undo.Count -eq 0) { return }
+    $inv = Apply-Entry ($script:undo.Pop()); if ($inv) { $script:redo.Push($inv) }
+    Update-View
+}
+function Invoke-Redo {
+    if ($script:redo.Count -eq 0) { return }
+    $inv = Apply-Entry ($script:redo.Pop()); if ($inv) { $script:undo.Push($inv) }
     Update-View
 }
 function Get-FreeName([string]$dir, [string]$base, [string]$ext) {
@@ -1650,7 +1745,7 @@ function Invoke-Compress {
     if (-not $base) { $base = 'Archive' }
     $dest = Get-FreeName $script:cur $base '.zip'
     $form.Cursor = 'WaitCursor'
-    try { Compress-Archive -LiteralPath $paths -DestinationPath $dest -ErrorAction Stop; $script:undo.Push([pscustomobject]@{ Kind = 'trash'; Paths = @($dest) }) }
+    try { Compress-Archive -LiteralPath $paths -DestinationPath $dest -ErrorAction Stop; Push-Undo ([pscustomobject]@{ Kind = 'trash'; Paths = @($dest) }) }
     catch { Show-Err $_.Exception.Message 'Compress to ZIP file' } finally { $form.Cursor = 'Default' }
     Update-View
 }
@@ -1658,7 +1753,7 @@ function Invoke-Extract {
     $zip = (Get-SelPaths)[0]; if (-not $zip -or (Test-Virt)) { return }
     $dest = Get-FreeName (Split-Path $zip -Parent) ([IO.Path]::GetFileNameWithoutExtension($zip)) ''
     $form.Cursor = 'WaitCursor'
-    try { Expand-Archive -LiteralPath $zip -DestinationPath $dest -ErrorAction Stop; $script:undo.Push([pscustomobject]@{ Kind = 'trash'; Paths = @($dest) }) }
+    try { Expand-Archive -LiteralPath $zip -DestinationPath $dest -ErrorAction Stop; Push-Undo ([pscustomobject]@{ Kind = 'trash'; Paths = @($dest) }) }
     catch { Show-Err $_.Exception.Message 'Extract All' } finally { $form.Cursor = 'Default' }
     Update-View
 }
@@ -1674,7 +1769,7 @@ function New-Entry($kind) {
     $n = 1
     do { $name = if ($n -eq 1) { "$base$ext" } else { "$base ($n)$ext" }; $p = Join-Path $script:cur $name; $n++ } while (Test-Path -LiteralPath $p)
     try { New-Item -ItemType $(if ($kind -eq 'folder') { 'Directory' } else { 'File' }) -Path $p | Out-Null } catch { Show-Err $_.Exception.Message; return }
-    $script:undo.Push([pscustomobject]@{ Kind = 'trash'; Paths = @($p) })
+    Push-Undo ([pscustomobject]@{ Kind = 'trash'; Paths = @($p) })
     Navigate $script:cur $false
     foreach ($it in $lv.Items) { if ($it.Tag.Path -eq $p) { $it.Selected = $true; $it.EnsureVisible(); $lv.Focus(); $it.BeginEdit(); Select-Name $it; break } }
 }
@@ -1687,6 +1782,59 @@ function Show-ShellMenu {
         $ext = (([System.Windows.Forms.Control]::ModifierKeys -band [System.Windows.Forms.Keys]::Shift) -ne 0)
         if ([ShellCtx]::Show($form.Handle, [string[]]$paths, $bg, $pos.X, $pos.Y, $ext)) { Start-Sleep -Milliseconds 200; Update-View }
     } catch { Show-Err $_.Exception.Message }
+}
+function Request-Rebuild {
+    $b = if ($form.WindowState -eq 'Normal') { $form.Bounds } else { $form.RestoreBounds }
+    $script:rebuild = [pscustomobject]@{ Dpi = [int][Math]::Round($script:dpiScale * 96); X = $b.Left; Y = $b.Top; W = $b.Width; H = $b.Height }
+    $script:uiCtx.ExitThread()
+}
+function Show-Options {
+    $d = N 'Form'; $d.Text = 'Options'; $d.FormBorderStyle = 'FixedDialog'; $d.MaximizeBox = $false; $d.MinimizeBox = $false; $d.ShowInTaskbar = $false
+    $d.StartPosition = 'CenterParent'; $d.ClientSize = (Sz '470,470'); $d.Font = $uiFont; $d.BackColor = $K.Content; $d.ForeColor = $K.Fore
+    $pic = N 'PictureBox'; $pic.SetBounds((D 24), (D 18), (D 56), (D 56)); $pic.SizeMode = 'CenterImage'; $pic.BackColor = $K.Content
+    $ab = Get-ArtBitmap 'settings' (D 52); if ($ab) { $pic.Image = $ab }; $d.Controls.Add($pic)
+    $ttl = N 'Label'; $ttl.SetBounds((D 92), (D 26), (D 340), (D 36)); $ttl.Text = 'Options'; $ttl.Font = (Fnt $uiName 14 'Bold'); $ttl.BackColor = $K.Content; $d.Controls.Add($ttl)
+    $y = D 92
+    function Add-Check($text, $checked, [scriptblock]$sb) {
+        $c = N 'CheckBox'; $c.Text = $text; $c.Checked = $checked; $c.SetBounds((D 28), $script:oy, (D 400), (D 26)); $c.BackColor = $K.Content; $c.ForeColor = $K.Fore
+        $c.add_CheckedChanged($sb); $d.Controls.Add($c); $script:oy += (D 30)
+    }
+    function Add-Combo($label, $items, $current, [scriptblock]$sb) {
+        $l = N 'Label'; $l.Text = $label; $l.SetBounds((D 28), ($script:oy + (D 4)), (D 150), (D 24)); $l.BackColor = $K.Content; $d.Controls.Add($l)
+        $c = N 'ComboBox'; $c.DropDownStyle = 'DropDownList'; $c.FlatStyle = 'Flat'; $c.BackColor = $K.Box; $c.ForeColor = $K.Fore
+        $c.SetBounds((D 190), $script:oy, (D 240), (D 28)); foreach ($it0 in $items) { [void]$c.Items.Add($it0) }
+        $c.SelectedItem = $current; $c.add_SelectedIndexChanged($sb); $d.Controls.Add($c); $script:oy += (D 40)
+    }
+    $script:oy = $y
+    Add-Check 'Show hidden items' $script:showHidden { $script:showHidden = $this.Checked; $mh.Checked = $this.Checked; Update-View }
+    Add-Check 'Show file name extensions' $script:showExt { $script:showExt = $this.Checked; $me.Checked = $this.Checked; Update-View }
+    Add-Check 'Show the Details pane' $dpane.Visible { $dpane.Visible = $this.Checked; Update-Details }
+    $script:oy += (D 10)
+    Add-Combo 'View' $script:viewModes (Get-ViewMode) { Set-ViewMode ([string]$this.SelectedItem) }
+    Add-Combo 'Group by' @('None', 'Name', 'Type', 'Size', 'Date modified') $script:groupBy { $script:groupBy = [string]$this.SelectedItem; Update-View }
+    Add-Combo 'Theme' @('Auto', 'Light', 'Dark') $script:themeSaved { $script:pendingTheme = [string]$this.SelectedItem }
+    $nl = N 'Label'; $nl.Text = 'Theme changes apply when you close this window.'; $nl.SetBounds((D 190), ($script:oy - (D 34)), (D 260), (D 20)); $nl.ForeColor = $K.Sub; $nl.BackColor = $K.Content; $d.Controls.Add($nl)
+    $script:oy += (D 14)
+    function Add-Btn2($text, $x, $w, [scriptblock]$sb) {
+        $b = N 'Button'; $b.Text = $text; $b.SetBounds($x, $script:oy, $w, (D 32)); $b.FlatStyle = 'Flat'; $b.BackColor = $K.Box; $b.ForeColor = $K.Fore
+        $b.FlatAppearance.BorderColor = $K.Border; $b.UseVisualStyleBackColor = $false; $b.add_Click($sb); $d.Controls.Add($b); $b
+    }
+    [void](Add-Btn2 'Open error log' (D 28) (D 200) { if (Test-Path -LiteralPath $script:logPath) { Start-Process notepad.exe -ArgumentList ('"' + $script:logPath + '"') } else { [void][System.Windows.Forms.MessageBox]::Show('No errors have been logged yet.', 'Options', 'OK', 'Information') } })
+    [void](Add-Btn2 'Open settings folder' (D 238) (D 200) { $sf = Split-Path $script:settingsPath -Parent; if (Test-Path -LiteralPath $sf) { Start-Process explorer.exe -ArgumentList ('"' + $sf + '"') } })
+    $script:oy += (D 44)
+    [void](Add-Btn2 'Reset to defaults' (D 28) (D 200) {
+        if ([System.Windows.Forms.MessageBox]::Show('Reset view, sort, grouping, hidden items and theme to their defaults?', 'Options', 'YesNo', 'Question') -eq 'Yes') {
+            $script:showHidden = $false; $script:showExt = $false; $script:groupBy = 'None'; $script:sortCol = 0; $script:sortAsc = $true
+            $mh.Checked = $false; $me.Checked = $false; $dpane.Visible = $false; $script:pendingTheme = 'Auto'; Set-ViewMode 'Details'; Update-View
+            $d.Close()
+        } })
+    $close = Add-Btn2 'Close' (D 338) (D 100) { $d.Close() }; $d.AcceptButton = $close; $d.CancelButton = $close
+    $script:pendingTheme = $null
+    [UI]::Chrome($d.Handle, $dark, $crChrome); [void]$d.ShowDialog($form)
+    if ($script:pendingTheme -and $script:pendingTheme -ne $script:themeSaved) {
+        $script:themeSaved = $script:pendingTheme; $script:themeMode = $script:themeSaved; $script:pendingTheme = $null
+        Set-ThemeVars $script:themeMode; Request-Rebuild
+    }
 }
 function Show-Properties {
     if ($lv.SelectedItems.Count -eq 0) { return }
@@ -1748,6 +1896,7 @@ foreach ($d in [IO.DriveInfo]::GetDrives()) {
 }
 [void]$tree.Nodes.Add($pc); $pc.Expand()
 $rb = New-Node 'Recycle Bin' '::recycle' (Add-StockIcon '::recycle' 31); [void]$tree.Nodes.Add($rb)
+$nw = New-Node 'Network' '::network' (Add-GlyphIcon '::network' 0xE839 $K.Accent); [void]$tree.Nodes.Add($nw)
 $tree.add_BeforeExpand({ param($s, $e)
     $node = $e.Node
     if ($node.Nodes.Count -eq 1 -and $node.Nodes[0].Tag -eq '::dummy') {
@@ -1761,8 +1910,9 @@ $tree.add_BeforeExpand({ param($s, $e)
     }
 })
 $tree.add_AfterSelect({ param($s, $e)
-    if ($e.Action -ne 'Unknown' -and $e.Node.Tag -eq '::recycle') {
-        try { Start-Process explorer.exe 'shell:RecycleBinFolder' } catch {}
+    if ($e.Action -ne 'Unknown' -and ($e.Node.Tag -eq '::recycle' -or $e.Node.Tag -eq '::network')) {
+        $uri = if ($e.Node.Tag -eq '::network') { 'shell:NetworkPlacesFolder' } else { 'shell:RecycleBinFolder' }
+        try { Start-Process explorer.exe $uri } catch {}
         $n0 = Find-Node $tree.Nodes $script:cur; if ($n0) { $tree.SelectedNode = $n0 }
         return
     }
@@ -1894,6 +2044,7 @@ $lv.add_DrawItem({ param($s, $e)
 $lv.OwnerDraw = $true
 $script:thumbLoader.add_Ready({ param($key, $bmp)
     try {
+        if ($key -like 'folder:*') { Add-FolderPreview $key $bmp; return }
         $it = $script:thumbItems[$key]
         if ($it -and $it.ListView -and $script:xlActive -and -not $xl.Images.ContainsKey($key)) {
             $px = $xl.ImageSize.Width; $canvas = New-Object System.Drawing.Bitmap($px, $px); $g = [System.Drawing.Graphics]::FromImage($canvas)
@@ -1956,7 +2107,7 @@ $lv.add_AfterLabelEdit({ param($s, $e)
         if ($new -ne (Split-Path $old -Leaf)) {
             if ($it.Tag.Dir) { $FS::RenameDirectory($old, $new) } else { $FS::RenameFile($old, $new) }
             $it.Tag.Path = Join-Path (Split-Path $old -Parent) $new
-            $script:undo.Push([pscustomobject]@{ Kind = 'rename'; From = $it.Tag.Path; To = $old })
+            Push-Undo ([pscustomobject]@{ Kind = 'rename'; From = $it.Tag.Path; To = $old })
         }
     } catch { Show-Err $_.Exception.Message 'Rename'; $e.CancelEdit = $true }
 })
@@ -1966,6 +2117,7 @@ $lv.add_KeyDown({ param($s, $e)
     elseif ($ctrl -and $kc -eq 'X') { Set-Clip $true }
     elseif ($ctrl -and $kc -eq 'V') { Invoke-Paste }
     elseif ($ctrl -and $kc -eq 'Z') { Invoke-Undo }
+    elseif ($ctrl -and $kc -eq 'Y') { Invoke-Redo }
     elseif ($ctrl -and $kc -eq 'A') { foreach ($i in $lv.Items) { $i.Selected = $true } }
     elseif ($e.Shift -and $kc -eq 'F10') { Show-ShellMenu }
     elseif ($kc -eq 'Delete') { Remove-Selected }
@@ -2053,6 +2205,12 @@ $form.Show()
 }
 
 # ---------- run (rebuilds the whole UI when the window moves to a monitor with a different DPI) ----------
+[System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::CatchException)
+[System.Windows.Forms.Application]::add_ThreadException({ param($sender, $ev)
+    Write-Log ("UNHANDLED: " + $ev.Exception.ToString())
+    try { $stSel.Text = 'Something went wrong - details were saved to error.log (Options > Open error log)' } catch {}
+})
+Write-Log "Started (per-monitor DPI: $script:pmv2, theme: $Theme)"
 $script:rebuild = $null; $script:oldForm = $null; $script:restoreTabs = $null; $script:restoreActive = 0
 if ($script:pmv2) { $pt0 = Get-StartPoint; $script:dpiScale = [Shell]::DpiAtPoint($pt0.X, $pt0.Y) / 96.0; [UI]::S = $script:dpiScale }
 while ($true) {
@@ -2060,6 +2218,9 @@ while ($true) {
     . $script:BuildUI
     $script:uiCtx = New-Object System.Windows.Forms.ApplicationContext
     if ($script:oldForm) { try { $script:oldForm.Dispose() } catch {}; $script:oldForm = $null }
-    try { [void][System.Windows.Forms.Application]::Run($script:uiCtx) } catch { Show-Err $_.Exception.Message 'File Explorer - fatal error'; break }
+    try { [void][System.Windows.Forms.Application]::Run($script:uiCtx) } catch { Write-Log ("FATAL: " + $_.Exception.ToString()); Show-Err $_.Exception.Message 'File Explorer - fatal error'; break }
     if (-not $script:rebuild) { break }
 }
+Flush-Errors
+foreach ($k3 in @($script:errSeen.Keys)) { if ($script:errSeen[$k3] -gt 1) { Write-Log ("(repeated $($script:errSeen[$k3]) times) " + $k3) } }
+Write-Log 'Closed'
